@@ -1,0 +1,61 @@
+name: Nexus Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        shell: pwsh
+        run: |
+          $v=(Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($v -notmatch '^\d+\.\d+\.\d+$') {throw 'Versione non valida'}
+          if (!(git tag --list "v$v")) { "version=$v" >> $env:GITHUB_OUTPUT }
+      - if: steps.version.outputs.version
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: steps.version.outputs.version
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) {throw 'npm ci'}
+          ./scripts/build.ps1
+      - if: steps.version.outputs.version
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus
+          if-no-files-found: error
+          path: |
+            outputs/${{ steps.version.outputs.version }}/*.zip
+            outputs/${{ steps.version.outputs.version }}/*-Setup-x64.exe
+  publish:
+    needs: build
+    if: needs.build.outputs.version
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nexus
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Nexus Launcher $VERSION" --generate-notes "Nexus-Launcher-$VERSION-Setup-x64.exe" "Nexus-$VERSION-portatile.zip"

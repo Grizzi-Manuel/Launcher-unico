@@ -1,0 +1,85 @@
+# Pacchetti e build
+node_modules/
+dist/
+build/
+target/
+src-tauri/target/
+src-tauri/gen/
+outputs/
+Finale/
+release/
+artifacts/
+coverage/
+*.exe
+*.dll
+*.pdb
+*.msi
+*.msix
+*.zip
+*.7z
+*.tar*
+*.dmg
+*.app
+*.sig
+*.tsbuildinfo
+bundle-local.json
+# Profili, dati e segreti
+.env*
+.npmrc
+.cargo/credentials*
+.git-credentials
+*.key
+*.pem
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.crt
+*.cer
+*.secrets.*
+secrets/
+private/
+portable-data/
+NexusLauncher/
+StoreWebView2/
+*WebView2*/
+EBWebView/
+webview*/
+WebView*/
+User Data/
+Local Storage/
+Session Storage/
+IndexedDB/
+Default/
+Cookies*
+Login Data*
+Local State
+*.db*
+*.sqlite*
+data.json*
+playtime.json*
+# Cache locali e verifiche
+.cache/
+.vite/
+.playwright/
+playwright-report/
+test-results/
+checks/*.png
+checks/*.jpg
+*.log*
+logs/
+*.tmp
+*.bak
+*.temp
+*.dmp
+*.swp
+.cache
+*.local
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.user
+*.suo
