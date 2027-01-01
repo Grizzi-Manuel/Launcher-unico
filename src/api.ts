@@ -42,7 +42,26 @@ export const api = {
     invoke<void>("system_power_action", { action }),
   toggleFullscreen: () => invoke<boolean>("toggle_fullscreen"),
   minimizeWindow: () => invoke<void>("minimize_window"),
-  exitApp: () => invoke<void>("exit_app"),
+  checkExitActivity: (onlyNexusStarted: boolean) =>
+    invoke<ExitCheck>("check_exit_activity", { onlyNexusStarted }),
+  exitApp: (options?: {
+    closeLaunchers?: boolean;
+    onlyNexusStarted?: boolean;
+    forceClose?: boolean;
+  }) =>
+    invoke<void>("exit_app", {
+      closeLaunchers: options?.closeLaunchers ?? false,
+      onlyNexusStarted: options?.onlyNexusStarted ?? true,
+      forceClose: options?.forceClose ?? false,
+    }),
+};
+
+export type ExitCheck = {
+  shouldPrompt: boolean;
+  activeGame: string | null;
+  activeDownloads: string[];
+  targets: string[];
+  warnings: string[];
 };
 
 export type SteamDownloads = {

@@ -249,6 +249,64 @@ export const PowerModal: React.FC<{
   );
 };
 
+/* ---------- Exit Confirmation Modal ---------- */
+export const ExitConfirmModal: React.FC<{
+  activeGame: string | null;
+  activeDownloads: string[];
+  warnings: string[];
+  busy: boolean;
+  onChoice: (choice: "force" | "keep" | "cancel") => void;
+}> = ({ activeGame, activeDownloads, warnings, busy, onChoice }) => {
+  return (
+    <div className="modal-backdrop" onClick={() => !busy && onChoice("cancel")}>
+      <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-body">
+          <div className="modal-header-row">
+            <h2>Attività in corso</h2>
+            <button
+              className="btn-icon"
+              disabled={busy}
+              onClick={() => onChoice("cancel")}
+              aria-label="Annulla"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+          <div className="confirm-box">
+            <p>Prima di chiudere Nexus sono state rilevate attività che potrebbero essere interrotte:</p>
+            <ul style={{ margin: "12px 0 0", paddingLeft: 20, lineHeight: 1.6 }}>
+              {activeGame && (
+                <li>
+                  Gioco attivo: <strong>{activeGame}</strong>
+                </li>
+              )}
+              {activeDownloads.length > 0 && (
+                <li>
+                  Download o installazione attiva: <strong>{activeDownloads.join(", ")}</strong>
+                </li>
+              )}
+              {warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+            <div className="action-row" style={{ marginTop: 18, flexWrap: "wrap" }}>
+              <button className="btn-danger" disabled={busy} onClick={() => onChoice("force")}>
+                {busy ? "Chiusura in corso…" : "Chiudi comunque"}
+              </button>
+              <button className="btn-secondary" disabled={busy} onClick={() => onChoice("keep")}>
+                Lascia aperto
+              </button>
+              <button className="btn-secondary" disabled={busy} onClick={() => onChoice("cancel")}>
+                Annulla
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* ---------- Add Custom Game Modal ---------- */
 export const AddGameModal: React.FC<{
   onClose: () => void;

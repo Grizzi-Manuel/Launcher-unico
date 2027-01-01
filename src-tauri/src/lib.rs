@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 static APP_DATA_IO: Mutex<()> = Mutex::new(());
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -233,7 +234,23 @@ fn minimize_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn exit_app(app: tauri::AppHandle) {
+async fn exit_app(
+    app: tauri::AppHandle,
+    close_launchers: Option<bool>,
+    only_nexus_started: Option<bool>,
+    force_close: Option<bool>,
+) {
+    use std::sync::atomic::Ordering;
+    if EXITING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if close_launchers.unwrap_or(false) {
+        let _ = native_launchers::close_launchers_on_exit(
+            only_nexus_started.unwrap_or(true),
+            force_close.unwrap_or(false),
+        )
+        .await;
+    }
     app.exit(0);
 }
 
@@ -262,6 +279,7 @@ pub fn run() {
             native_launchers::native_resize,
             native_launchers::native_hide,
             native_launchers::native_close,
+            native_launchers::check_exit_activity,
             native_launchers::native_background,
             native_launchers::cancel_launch,
             watchdog::console_heartbeat,
@@ -286,6 +304,17 @@ pub fn run() {
             embedded_pages::hide_embedded_page
     ];
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !EXITING.load(std::sync::atomic::Ordering::Acquire) {
+                        use tauri::Emitter;
+                        api.prevent_close();
+                        let _ = window.emit("exit-requested", ());
+                    }
+                }
+            }
+        })
         .setup(|app| {
             let main=app.get_window("main").ok_or("Finestra Nexus non trovata")?;
             let hwnd=main.hwnd()?.0 as usize;

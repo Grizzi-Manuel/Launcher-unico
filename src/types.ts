@@ -60,6 +60,8 @@ export interface AppSettings {
   defaultTab: string;
   backgroundBlur: number;
   rssFeeds: RssFeedConfig[];
+  autoCloseLaunchers: boolean;
+  closeOnlyNexusStarted: boolean;
 }
 
 export interface AppData {

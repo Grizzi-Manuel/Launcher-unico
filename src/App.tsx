@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ConsoleControls, Transition, syncCombo } from "./components/NativeLauncher";
-import { api, isTauri } from "./api";
+import { api, isTauri, type ExitCheck } from "./api";
 import type { StoreId } from "./components/EmbeddedPage";
 import { AppsPage, type AppId } from "./components/Apps";
 import { QuickMenu } from "./components/QuickMenu";
@@ -31,6 +31,7 @@ import {
 } from "./components/Icons";
 import {
   AddGameModal,
+  ExitConfirmModal,
   GameDetailsModal,
   NewsReaderModal,
   PowerModal,
@@ -66,6 +67,8 @@ const DEFAULT_DATA: AppData = {
       { id: "spaziogames", name: "SpazioGames", url: "https://www.spaziogames.it/feed", enabled: true },
       { id: "eurogamer-it", name: "Eurogamer.it", url: "https://www.eurogamer.it/feed", enabled: false },
     ],
+    autoCloseLaunchers: true,
+    closeOnlyNexusStarted: true,
   },
 };
 
@@ -146,6 +149,8 @@ export default function App() {
   const [powerOpen, setPowerOpen] = useState(false);
   const [addGameOpen, setAddGameOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [exitPrompt, setExitPrompt] = useState<ExitCheck | null>(null);
+  const [exitBusy, setExitBusy] = useState(false);
 
   const carouselRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
@@ -158,6 +163,8 @@ export default function App() {
   const pendingLocalArt = useRef(new Map<string, { needed?: () => boolean; onUnavailable?: () => void }>());
   const unavailableLocalArt = useRef(new Set<string>());
   const localReadQueue = useRef(Promise.resolve());
+  const exitInFlight = useRef(false);
+  const requestExitRef = useRef<() => Promise<void>>(async () => {});
   const pendingArtwork = useRef(new Map<string, (() => boolean) | undefined>());
   const attemptedArtwork = useRef(new Set<string>());
   const artworkQueue = useRef(Promise.resolve());
@@ -532,6 +539,7 @@ export default function App() {
     window.addEventListener("nexus-ping",beat);
     const listeners=[
       listen("console-home",returnHome),listen("console-quick",()=>{returnHome();setQuick("menu")}),listen("console-cancel",cancelLaunch),
+      listen("exit-requested", () => { void requestExitRef.current(); }),
       listen<number>("game-ready",event=>{
         if(event.payload===pendingLaunch.current){pendingLaunch.current=0;setStarting(null);}
       }),
@@ -679,7 +687,7 @@ export default function App() {
   );
 
   // Keyboard & Gamepad navigation
-  const anyModalOpen = !!(quick || starting || detailsGame || activeArticle || powerOpen || addGameOpen || profileOpen);
+  const anyModalOpen = !!(quick || starting || detailsGame || activeArticle || powerOpen || addGameOpen || profileOpen || exitPrompt);
 
   const openTab = (tab: TabId) => {
     sfx("tab");
@@ -694,6 +702,10 @@ export default function App() {
     if (activeTab === "all" && !anyModalOpen) return;
     sfx("back");
     if (anyModalOpen) {
+      if (exitPrompt) {
+        if (!exitBusy) setExitPrompt(null);
+        return;
+      }
       setDetailsGame(null);
       setActiveArticle(null);
       setPowerOpen(false);
@@ -704,7 +716,7 @@ export default function App() {
     } else {
       setActiveTab("all");
     }
-  }, [quick, activeTab, anyModalOpen, selectedApp, sfx,starting,cancelLaunch]);
+  }, [quick, activeTab, anyModalOpen, selectedApp, sfx, starting, cancelLaunch, exitPrompt, exitBusy]);
 
   const switchTabByDelta = useCallback(
     (delta: number) => {
@@ -864,6 +876,66 @@ export default function App() {
     [newsItems, newsSource]
   );
 
+  const requestExit = useCallback(async () => {
+    if (exitInFlight.current) return;
+    if (!isTauri()) {
+      notify("Azione di sistema 'exit' disponibile solo nell'app Windows compilata.");
+      return;
+    }
+    const settings = appDataRef.current.settings;
+    const autoClose = settings.autoCloseLaunchers ?? true;
+    const onlyNexus = settings.closeOnlyNexusStarted ?? true;
+    if (!autoClose) {
+      exitInFlight.current = true;
+      try {
+        await api.exitApp({ closeLaunchers: false, onlyNexusStarted: onlyNexus, forceClose: false });
+      } catch (err) {
+        exitInFlight.current = false;
+        notify(`Errore chiusura Nexus: ${String(err)}`, true);
+      }
+      return;
+    }
+    try {
+      const check = await api.checkExitActivity(onlyNexus);
+      if (check.shouldPrompt) {
+        setPowerOpen(false);
+        setExitPrompt(check);
+        return;
+      }
+      exitInFlight.current = true;
+      setExitBusy(true);
+      await api.exitApp({ closeLaunchers: true, onlyNexusStarted: onlyNexus, forceClose: false });
+    } catch (err) {
+      exitInFlight.current = false;
+      setExitBusy(false);
+      notify(`Errore chiusura Nexus: ${String(err)}`, true);
+    }
+  }, [notify]);
+  requestExitRef.current = requestExit;
+
+  const handleExitChoice = useCallback(async (choice: "force" | "keep" | "cancel") => {
+    if (exitBusy) return;
+    if (choice === "cancel") {
+      setExitPrompt(null);
+      return;
+    }
+    const onlyNexus = appDataRef.current.settings.closeOnlyNexusStarted ?? true;
+    exitInFlight.current = true;
+    setExitBusy(true);
+    try {
+      await api.exitApp({
+        closeLaunchers: choice === "force",
+        onlyNexusStarted: onlyNexus,
+        forceClose: choice === "force",
+      });
+    } catch (err) {
+      exitInFlight.current = false;
+      setExitBusy(false);
+      setExitPrompt(null);
+      notify(`Errore chiusura Nexus: ${String(err)}`, true);
+    }
+  }, [exitBusy, notify]);
+
   const handlePowerAction = async (
     action: "exit" | "minimize" | "desktop" | "lock" | "sleep" | "restart" | "shutdown" | "taskmgr"
   ) => {
@@ -873,7 +945,7 @@ export default function App() {
       return;
     }
     try {
-      if (action === "exit") return await api.exitApp();
+      if (action === "exit") return await requestExit();
       if (action === "minimize") return await api.minimizeWindow();
       if (action === "desktop") {
         await api.launchWindowsDesktop();
@@ -1340,6 +1412,62 @@ export default function App() {
                     {appData.settings.autoFetchArtwork ? "ATTIVO" : "SPENTO"}
                   </button>
                 </div>
+                <div className="setting-row">
+                  <div>
+                    Chiudi automaticamente i launcher alla chiusura di Nexus
+                    <small>Chiude in modo pulito i client supportati quando esci volontariamente da Nexus</small>
+                  </div>
+                  <button
+                    className={`toggle-btn ${(appData.settings.autoCloseLaunchers ?? true) ? "on" : ""}`}
+                    onClick={() =>
+                      persist({
+                        ...appData,
+                        settings: {
+                          ...appData.settings,
+                          autoCloseLaunchers: !(appData.settings.autoCloseLaunchers ?? true),
+                        },
+                      })
+                    }
+                  >
+                    {(appData.settings.autoCloseLaunchers ?? true) ? "ATTIVO" : "SPENTO"}
+                  </button>
+                </div>
+                {(appData.settings.autoCloseLaunchers ?? true) && (
+                  <div className="setting-row">
+                    <div>
+                      Ambito chiusura automatica launcher
+                      <small>
+                        {(appData.settings.closeOnlyNexusStarted ?? true)
+                          ? "Chiude solo i launcher avviati da Nexus"
+                          : "Chiude tutti i launcher supportati aperti"}
+                      </small>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                      <button
+                        className={`toggle-btn ${(appData.settings.closeOnlyNexusStarted ?? true) ? "on" : ""}`}
+                        onClick={() =>
+                          persist({
+                            ...appData,
+                            settings: { ...appData.settings, closeOnlyNexusStarted: true },
+                          })
+                        }
+                      >
+                        Solo quelli avviati da Nexus
+                      </button>
+                      <button
+                        className={`toggle-btn ${!(appData.settings.closeOnlyNexusStarted ?? true) ? "on" : ""}`}
+                        onClick={() =>
+                          persist({
+                            ...appData,
+                            settings: { ...appData.settings, closeOnlyNexusStarted: false },
+                          })
+                        }
+                      >
+                        Tutti i launcher supportati aperti
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="action-row">
                   <button className="btn-secondary" onClick={async () => {
                     if (!isTauri()) return;
@@ -1529,6 +1657,16 @@ export default function App() {
           systemStatus={systemStatus}
           onClose={() => setPowerOpen(false)}
           onAction={handlePowerAction}
+        />
+      )}
+
+      {exitPrompt && (
+        <ExitConfirmModal
+          activeGame={exitPrompt.activeGame}
+          activeDownloads={exitPrompt.activeDownloads}
+          warnings={exitPrompt.warnings}
+          busy={exitBusy}
+          onChoice={handleExitChoice}
         />
       )}
 

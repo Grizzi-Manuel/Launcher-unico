@@ -101,6 +101,55 @@ fn send(a: Action) -> Result<(), String> {
         .send(a)
         .map_err(|_| "Gestore client non disponibile".into())
 }
+pub const SUPPORTED_CLIENTS: [&str; 7] = [
+    "steam", "epic", "ea", "ubisoft", "rockstar", "xbox", "gog",
+];
+static STARTED_BY_NEXUS: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+    std::sync::Mutex::new(None);
+fn mark_started_by_nexus(id: &str) {
+    if let Ok(mut guard) = STARTED_BY_NEXUS.lock() {
+        guard
+            .get_or_insert_with(std::collections::HashSet::new)
+            .insert(id.to_string());
+    }
+}
+fn unmark_started_by_nexus(id: &str) {
+    if let Ok(mut guard) = STARTED_BY_NEXUS.lock() {
+        if let Some(set) = guard.as_mut() {
+            set.remove(id);
+        }
+    }
+}
+pub fn started_by_nexus() -> Vec<String> {
+    let mut ids: Vec<String> = STARTED_BY_NEXUS
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.iter().cloned().collect()))
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitCheck {
+    pub should_prompt: bool,
+    pub active_game: Option<String>,
+    pub active_downloads: Vec<String>,
+    pub targets: Vec<String>,
+    pub warnings: Vec<String>,
+}
+#[tauri::command]
+pub async fn check_exit_activity(only_nexus_started: bool) -> Result<ExitCheck, String> {
+    crate::run_blocking(move || Ok(client_exit::check_exit(only_nexus_started))).await
+}
+pub async fn close_launchers_on_exit(only_nexus_started: bool, force: bool) -> Vec<String> {
+    crate::run_blocking(move || {
+        shutdown();
+        Ok(client_exit::close_on_exit(only_nexus_started, force))
+    })
+    .await
+    .unwrap_or_default()
+}
 pub fn shutdown() {
     let (tx, rx) = mpsc::channel();
     if send(Action::Exit(tx)).is_ok() {
@@ -142,7 +191,14 @@ pub async fn native_background() -> Result<Vec<String>, String> {
 }
 #[tauri::command]
 pub async fn native_close(id: String) -> Result<String, String> {
-    crate::run_blocking(move || client_exit::run(id)).await
+    crate::run_blocking(move || {
+        let res = client_exit::run(id.clone());
+        if res.is_ok() && !client_exit::is_running(&id) {
+            unmark_started_by_nexus(&id);
+        }
+        res
+    })
+    .await
 }
 #[tauri::command]
 pub fn cancel_launch(token: u64) -> Result<(), String> {
@@ -334,9 +390,14 @@ fn launch_client(id: &str) -> Result<(), String> {
             program.join(r"GOG Galaxy\GalaxyClient.exe"),
         ],
         "xbox" => {
-            return crate::system::open_registered(
+            let already = client_exit::is_running("xbox");
+            let res = crate::system::open_registered(
                 r"shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
-            )
+            );
+            if res.is_ok() && !already {
+                mark_started_by_nexus("xbox");
+            }
+            return res;
         }
         _ => return Err("Launcher sconosciuto.".into()),
     };
@@ -344,6 +405,7 @@ fn launch_client(id: &str) -> Result<(), String> {
         .into_iter()
         .find(|p| p.is_absolute() && p.is_file())
         .ok_or("Installazione del client non trovata. Controlla il percorso.")?;
+    let already = client_exit::is_running(id);
     let mut c = Command::new(&path);
     c.current_dir(path.parent().unwrap());
     // Test instrumentation on the Nexus WebView must never propagate to other apps.
@@ -353,7 +415,11 @@ fn launch_client(id: &str) -> Result<(), String> {
         c.arg("steam://open/games");
     }
     c.spawn()
-        .map(|_| ())
+        .map(|_| {
+            if !already {
+                mark_started_by_nexus(id);
+            }
+        })
         .map_err(|e| format!("Avvio non riuscito. {e}"))
 }
 fn top(active: bool) {
@@ -1097,5 +1163,16 @@ mod tests {
         WAIT.store(2, Ordering::Release);
         assert!(!cancel_wait(1));
         assert_eq!(WAIT.swap(0, Ordering::AcqRel), 2);
+    }
+
+    #[test]
+    fn started_by_nexus_tracks_and_clears() {
+        let key = "__test_launcher__";
+        unmark_started_by_nexus(key);
+        assert!(!started_by_nexus().iter().any(|s| s == key));
+        mark_started_by_nexus(key);
+        assert!(started_by_nexus().iter().any(|s| s == key));
+        unmark_started_by_nexus(key);
+        assert!(!started_by_nexus().iter().any(|s| s == key));
     }
 }

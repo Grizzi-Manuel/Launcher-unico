@@ -85,6 +85,8 @@ pub struct ArtworkOverride {
     pub steam_app_id: Option<String>,
 }
 
+pub fn default_true() -> bool { true }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -97,6 +99,10 @@ pub struct AppSettings {
     pub default_tab: String,
     pub background_blur: u32,
     pub rss_feeds: Vec<RssFeedConfig>,
+    #[serde(default = "default_true")]
+    pub auto_close_launchers: bool,
+    #[serde(default = "default_true")]
+    pub close_only_nexus_started: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +175,8 @@ impl Default for AppData {
                 default_tab: "all".to_string(),
                 background_blur: 14,
                 rss_feeds,
+                auto_close_launchers: true,
+                close_only_nexus_started: true,
             },
         }
     }
