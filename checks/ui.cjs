@@ -103,6 +103,8 @@ async function main() {
               throw new Error("Pagina momentaneamente indisponibile");
             }
             return;
+          case "check_exit_activity":
+            return {shouldPrompt:true,activeGame:"Gioco Steam",activeDownloads:["Epic"],warnings:[],targets:[]};
           case "get_system_status": return { osName: "Windows", isWindows: true };
           case "fetch_news_feeds": return [];
         }
@@ -125,7 +127,16 @@ async function main() {
     assert.equal(trace[0].args.token,trace[1].args.token);
     console.log("B simulato: annullata solo l'attesa, nessun comando di chiusura.");
     const button=(name)=>page.getByRole('button',{name,exact:true});
-    const press=async n=>{await page.evaluate(n=>window.fake.buttons[n].pressed=true,n);await page.waitForTimeout(100);await page.evaluate(n=>window.fake.buttons[n].pressed=false,n);await page.waitForTimeout(110)};
+    // Il polling avviene a ogni fotogramma. Non perdere una pressione sui PC sotto carico.
+    const press = n => page.evaluate(async index => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      for (const pressed of [true, false]) {
+        window.fake.buttons[index].pressed = pressed;
+        await frame();
+        await frame();
+        await frame();
+      }
+    }, n);
     await press(9);await page.locator('.quick-menu').waitFor();
     await page.screenshot({path:__dirname+"/quick-t2.png"});
     await press(15);
@@ -136,8 +147,38 @@ async function main() {
     await page.locator('.quick-menu nav').getByText("Wi-Fi").click();
     await button("Rete di casa").waitFor();await press(1);
     console.log("Menu rapido: Menu, destra, B, combo, volume e reti salvate");
+    const tabs = page.locator(".nav-tabs button");
+    assert.deepEqual(await tabs.allTextContents(), ["Tutti", "App", "Notizie", "Impostazioni"]);
+    await press(5);
+    await page.locator(".launcher-list").waitFor();
+    await press(4);
+    await page.locator(".library-stage").waitFor();
+    await page.locator(".btn-icon.power").click();
+    assert.deepEqual(await page.locator(".dock-actions button").allTextContents(),
+      ["Chiudi Nexus", "Sospendi", "Riavvia", "Spegni"]);
+    for (const label of ["Sospendi", "Riavvia", "Spegni"]) {
+      await button(label).click();
+      await button("Conferma").waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), "Annulla");
+      await button("Annulla").click();
+      await button(label).waitFor();
+    }
+    await button("Chiudi Nexus").click();
+    await page.locator(".exit-card").waitFor();
+    assert.deepEqual(await page.locator(".exit-card button").allTextContents(),
+      ["Chiudi comunque", "Lascia aperto", "Annulla"]);
+    await button("Annulla").click();
+    await page.locator(".exit-card").waitFor({state:"detached"});
+    await page.evaluate(() => window.listeners["exit-requested"]({payload:null}));
+    await page.locator(".exit-card").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".exit-card").waitFor({state:"detached"});
+    assert.equal(await page.evaluate(() => window.calls.filter(c =>
+      ["exit_app", "native_close", "system_power_action"].includes(c.command)).length), 0);
+    console.log("Dock e annullamento dell'uscita verificati con API simulate.");
     const nav=page.getByRole('navigation',{name:'Launcher',exact:true});
     for(const id of ['Steam','Epic','EA','Ubisoft','Rockstar','Game Pass','GOG']){
+      await button("App").click();
       await nav.getByRole('button',{name:id,exact:true}).click();
       await page.locator('.native-launcher[data-phase=attached]').waitFor();
       await page.getByRole('button',{name:'Installati',exact:true}).click();
@@ -155,7 +196,7 @@ async function main() {
         await page.locator('progress[value="50"]').waitFor();console.log("Avanzamento 50% simulato");
         await page.evaluate(()=>{window.simItem=false});
       }
-      await page.getByRole("button",{name:"Giochi",exact:true}).click();
+      await page.getByRole("button",{name:"Tutti",exact:true}).click();
     }
     await page.getByRole("button",{name:"Impostazioni",exact:true}).click();
     await page.getByText("Protezione attiva").waitFor();
@@ -165,7 +206,15 @@ async function main() {
     await page.getByText("Chiudi Epic Games",{exact:true}).click();
     await page.getByText(/Conferma se inattivo/).click();
     assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.command==='native_close').length),1);
-    console.log("7 schede simulate, avvio manuale, download vuoti, combo, protezione shell e chiusura client verificati.");
+    console.log("7 launcher simulati, avvio manuale, download vuoti, combo, protezione shell e chiusura client verificati.");
+    await page.evaluate(() => window.listeners["exit-requested"]({payload:null}));
+    await button("Lascia aperto").click();
+    await page.locator(".exit-card[aria-busy=true]").waitFor();
+    assert.deepEqual(await page.locator(".exit-card button").allTextContents(),
+      ["Chiudi comunque", "Lascia aperto", "Annulla"]);
+    assert.equal(await page.locator(".exit-card button:disabled").count(), 3);
+    assert.deepEqual(await page.evaluate(() => window.calls.find(c => c.command === "exit_app").args),
+      { closeLaunchers:false, onlyNexusStarted:true, forceClose:false });
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 }

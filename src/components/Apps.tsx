@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { api, isTauri } from "../api";
-import { EmbeddedPage, reloadEmbeddedPage } from "./EmbeddedPage";
+import { EmbeddedPage, reloadEmbeddedPage, type StoreId } from "./EmbeddedPage";
 import { ExternalIcon, GamepadIcon, RefreshIcon } from "./Icons";
 
 const APPS = [
@@ -20,7 +20,14 @@ function AppGlyph({ id }: { id: AppId }) {
   );
 }
 
-export function AppsPage({ selected, onSelect, paused, notify }: {
+const launcherMarks: Record<StoreId, [string, string]> = {
+  steam: ["S", "#82ceff"], xbox: ["X", "#7ee68d"], epic: ["EP", "#e7ebf3"],
+  ea: ["EA", "#ff8c77"], ubisoft: ["U", "#80afff"], rockstar: ["R", "#ffc465"], gog: ["G", "#d0a4ff"],
+};
+
+export function AppsPage({ launchers, onLauncher, selected, onSelect, paused, notify }: {
+  launchers: { id: StoreId; label: string }[];
+  onLauncher: (id: StoreId) => void;
   selected: AppId | null;
   onSelect: (id: AppId | null) => void;
   paused: boolean;
@@ -78,6 +85,16 @@ export function AppsPage({ selected, onSelect, paused, notify }: {
   return (
     <section className="scroll-page apps-page" aria-label="App" ref={region}>
       <div className="apps-heading"><h1>App</h1></div>
+      <h2 className="apps-group">Launcher</h2>
+      <nav className="launcher-list" aria-label="Launcher">
+        {launchers.map(({ id, label }) => (
+          <button type="button" key={id} onClick={() => onLauncher(id)}>
+            <span aria-hidden="true" style={{ color: launcherMarks[id][1] }}>{launcherMarks[id][0]}</span>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <h2 className="apps-group">Servizi</h2>
       <div className="services-grid">
         {APPS.map((app) => (
           <article className={`service-card service-${app.id}`} key={app.id}>

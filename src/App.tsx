@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ConsoleControls, Transition, syncCombo } from "./components/NativeLauncher";
 import { api, isTauri, type ExitCheck } from "./api";
 import type { StoreId } from "./components/EmbeddedPage";
+import { Backdrop, MAIN_TABS, MainNavigation } from "./components/Spatial";
 import { AppsPage, type AppId } from "./components/Apps";
 import { QuickMenu } from "./components/QuickMenu";
 import type { Section } from "./components/LauncherPage";
@@ -27,12 +28,12 @@ import {
   PlusIcon,
   PowerIcon,
   RefreshIcon,
-  SettingsIcon,
 } from "./components/Icons";
 import {
   AddGameModal,
   ExitConfirmModal,
   GameDetailsModal,
+  ModalPresence,
   NewsReaderModal,
   PowerModal,
   ProfileModal,
@@ -72,11 +73,6 @@ const DEFAULT_DATA: AppData = {
   },
 };
 
-const MAIN_TABS: { id: TabId; label: string }[] = [
-  { id: "all", label: "Giochi" },
-  { id: "news", label: "Notizie" },
-];
-
 const STORE_TABS: { id: StoreId; label: string }[] = [
   { id: "steam", label: "Steam" },
   { id: "xbox", label: "Game Pass" },
@@ -87,7 +83,7 @@ const STORE_TABS: { id: StoreId; label: string }[] = [
   { id: "gog", label: "GOG" },
 ];
 
-const TABS: TabId[] = [...MAIN_TABS.map((tab) => tab.id), "apps", ...STORE_TABS.map((tab) => tab.id)];
+const TABS: TabId[] = MAIN_TABS.map(tab => tab.id);
 
 const ACCENTS = ["#38bdf8", "#818cf8", "#34d399", "#fb7185", "#f59e0b", "#c084fc"];
 
@@ -153,7 +149,6 @@ export default function App() {
   const [exitBusy, setExitBusy] = useState(false);
 
   const carouselRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLElement>(null);
   const toastTimer = useRef<number>();
   const appDataRef = useRef(appData);
   const saveQueue = useRef(Promise.resolve());
@@ -459,7 +454,8 @@ export default function App() {
         setAppData(loaded);
         if (loaded.settings.defaultTab) {
           const preferredTab = loaded.settings.defaultTab as TabId;
-          setActiveTab(preferredTab === "settings" || TABS.includes(preferredTab) ? preferredTab : "all");
+          const known = TABS.includes(preferredTab) || STORE_TABS.some(tab => tab.id === preferredTab);
+          setActiveTab(known ? preferredTab : "all");
         }
         await Promise.all([runScan(), refreshSystemStatus()]);
       } catch (err) {
@@ -511,6 +507,7 @@ export default function App() {
 
   const isLibraryTab = activeTab === "all";
   const storeTab = STORE_TABS.find((tab) => tab.id === activeTab);
+  const mainTab = storeTab ? "apps" : activeTab;
   const storeGames = storeTab ? visibleGames.filter((game) => !game.isCustom && game.platform === storeTab.id) : [];
   const launchLocal = async (id: string) => {
     const game = storeGames.find(g=>g.id===id);
@@ -554,11 +551,6 @@ export default function App() {
   },[returnHome,cancelLaunch,notify]);
 
   useEffect(() => {
-    headerRef.current?.querySelector("nav [aria-current='page']")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeTab]);
-
-  useEffect(() => {
     if (focusedIdx >= visibleGames.length) {
       setFocusedIdx(Math.max(0, visibleGames.length - 1));
     }
@@ -567,6 +559,18 @@ export default function App() {
   const focusedGame = isLibraryTab ? visibleGames[focusedIdx] ?? null : null;
   const heroBg = resolveHero(focusedGame);
   const inspectedGame = detailsGame ?? focusedGame;
+  const rejectHero = (broken: boolean) => {
+    if (!heroBg || !focusedGame) return;
+    const manual = appData.artworkCache[focusedGame.id]?.localPath;
+    const key = heroBg.startsWith("data:")
+      ? [manual, focusedGame.localHeroPath, focusedGame.localCoverPath]
+          .find(path => path && localArtMap[path] === heroBg)
+      : heroBg;
+    if (key) {
+      const mark = broken ? setBrokenUrls : setInvalidHeroes;
+      mark(previous => ({ ...previous, [key]: true }));
+    }
+  };
 
   useEffect(() => {
     if (!isTauri() || !inspectedGame || inspectedGame.sizeBytes || cachedSizes.current[inspectedGame.id] !== undefined) return;
@@ -626,8 +630,9 @@ export default function App() {
   // Scroll active card into view
   useEffect(() => {
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
-    carouselRef.current?.querySelector(".game-card.focused")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior });
+    const card = carouselRef.current?.querySelector<HTMLElement>(".game-card.focused");
+    if (document.activeElement?.classList.contains("game-card")) card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest", inline: "nearest", behavior });
   }, [focusedGame?.id, focusedIdx]);
 
   const launchGame = useCallback(
@@ -691,45 +696,53 @@ export default function App() {
 
   const openTab = (tab: TabId) => {
     sfx("tab");
-    setRoute(null);setActiveTab(tab);
+    setRoute(null);
+    setSelectedApp(null);
+    setActiveTab(tab);
     setFocusedIdx(0);
   };
 
   const goBack = useCallback(() => {
     if(document.querySelector(".store-dialog"))return;
+    if (exitPrompt) {
+      if (!exitBusy) setExitPrompt(null);
+      return;
+    }
+    const cancelPower = document.querySelector<HTMLButtonElement>(".modal-backdrop .dock-cancel");
+    if (cancelPower) {
+      cancelPower.click();
+      return;
+    }
     if(quick){setQuick(null);return;}
     if(starting){cancelLaunch();return;}
     if (activeTab === "all" && !anyModalOpen) return;
     sfx("back");
     if (anyModalOpen) {
-      if (exitPrompt) {
-        if (!exitBusy) setExitPrompt(null);
-        return;
-      }
       setDetailsGame(null);
       setActiveArticle(null);
       setPowerOpen(false);
       setAddGameOpen(false);
       setProfileOpen(false);
+    } else if (storeTab && !route) {
+      setActiveTab("apps");
     } else if (activeTab === "apps" && selectedApp) {
       setSelectedApp(null);
     } else {
       setActiveTab("all");
     }
-  }, [quick, activeTab, anyModalOpen, selectedApp, sfx, starting, cancelLaunch, exitPrompt, exitBusy]);
+  }, [quick, activeTab, anyModalOpen, selectedApp, sfx, starting, cancelLaunch, exitPrompt, exitBusy, storeTab, route]);
 
   const switchTabByDelta = useCallback(
     (delta: number) => {
       sfx("tab");
-      setRoute(null);(document.activeElement as HTMLElement | null)?.blur();
-      setActiveTab((curr) => {
-        const idx = TABS.indexOf(curr);
-        if (idx === -1) return TABS[delta < 0 ? TABS.length - 1 : 0];
-        return TABS[(idx + delta + TABS.length) % TABS.length];
-      });
+      setRoute(null);
+      setSelectedApp(null);
+      (document.activeElement as HTMLElement | null)?.blur();
+      const idx = TABS.indexOf(mainTab);
+      setActiveTab(TABS[(idx + delta + TABS.length) % TABS.length]);
       setFocusedIdx(0);
     },
-    [sfx]
+    [sfx, mainTab]
   );
 
   useEffect(() => {
@@ -743,20 +756,34 @@ export default function App() {
         return;
       }
 
-      if (inInput || anyModalOpen) return;
+      if (inInput || e.ctrlKey || e.altKey || e.metaKey) return;
+
+      if (e.key.startsWith("Arrow")) {
+        const dir = e.key.slice(5).toLowerCase() as Dir;
+        const library = isLibraryTab && visibleGames.length > 0 && !anyModalOpen;
+        const inRow = library && !padFocused();
+        e.preventDefault();
+        if (inRow && (dir === "left" || dir === "right")) {
+          sfx("move");
+          setFocusedIdx(i => Math.max(0, Math.min(visibleGames.length - 1, i + (dir === "right" ? 1 : -1))));
+        } else if (inRow && dir === "up") {
+          padFocus(document.querySelector<HTMLElement>(".play-btn"));
+        } else if (library && dir === "down" && target?.closest(".hero-actions, .carousel-header")) {
+          padFocus(carouselRef.current?.querySelector<HTMLElement>(".game-card.focused"));
+        } else if (!inRow) {
+          padMove(dir);
+        }
+        return;
+      }
+
+      if (anyModalOpen) return;
 
       if (e.key === "q" || e.key === "Q" || e.key === "[") {
         switchTabByDelta(-1);
       } else if (e.key === "e" || e.key === "E" || e.key === "]") {
         switchTabByDelta(1);
       } else if (isLibraryTab && visibleGames.length > 0) {
-        if (e.key === "ArrowRight") {
-          sfx("move");
-          setFocusedIdx((i) => Math.min(visibleGames.length - 1, i + 1));
-        } else if (e.key === "ArrowLeft") {
-          sfx("move");
-          setFocusedIdx((i) => Math.max(0, i - 1));
-        } else if (e.key === "Enter" && !target?.closest("button, a, select, video")) {
+        if (e.key === "Enter" && !target?.closest("button, a, select, video")) {
           e.preventDefault(); // evita anche il click sul pulsante che ha il focus
           if (e.repeat) return;
           if (focusedGame) void launchGame(focusedGame);
@@ -829,7 +856,7 @@ export default function App() {
             else if (dir === "right") setFocusedIdx((i) => Math.min(visibleGames.length - 1, i + 1));
             else if (dir === "up") padFocus(document.querySelector<HTMLElement>(".play-btn"));
           } else if (!anyModalOpen && isLibraryTab && visibleGames.length > 0 &&
-              dir === "down" && focused?.closest(".hero-actions")) {
+              dir === "down" && focused?.closest(".hero-actions, .carousel-header")) {
             focused.blur(); // torna alla fila dei giochi
           } else {
             padMove(dir);
@@ -1094,60 +1121,15 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <div className={`backdrop-layer ${heroBg ? "" : "fallback"}`} aria-hidden="true">
-        {heroBg && focusedGame && (
-          <img key={heroBg} src={heroBg} alt="" decoding="async" onLoad={(event) => {
-            const image = event.currentTarget;
-            if (image.naturalWidth >= 960 && image.naturalHeight >= 450 && image.naturalWidth > image.naturalHeight) return;
-            const manual = appData.artworkCache[focusedGame.id]?.localPath;
-            const key = heroBg.startsWith("data:")
-              ? [manual, focusedGame.localHeroPath].find((path) => path && localArtMap[path] === heroBg)
-              : heroBg;
-            if (key) setInvalidHeroes((previous) => ({ ...previous, [key]: true }));
-          }} onError={() => {
-            const manual = appData.artworkCache[focusedGame.id]?.localPath;
-            const failed = heroBg.startsWith("data:")
-              ? [manual, focusedGame.localHeroPath, focusedGame.localCoverPath]
-                .find((path) => path && localArtMap[path] === heroBg)
-              : heroBg;
-            if (failed) setBrokenUrls((previous) => ({ ...previous, [failed]: true }));
-          }} />
-        )}
-      </div>
-      <div className="backdrop-vignette" />
+      <Backdrop hero={heroBg} cover={focusedGame && resolveCover(focusedGame)} onReject={rejectHero} />
 
-      <header className="topbar" ref={headerRef}>
+      <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand"><NexusLogo size={32} /><span>NEXUS</span></div>
-          <nav className="nav-tabs" aria-label="Navigazione principale">
-            {MAIN_TABS.map((tab) => (
-              <button type="button" key={tab.id} className="nav-tab"
-                aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => openTab(tab.id)}>
-                {tab.label}
-              </button>
-            ))}
-          </nav>
+          <div className="brand"><NexusLogo size={36} /><span>NEXUS</span></div>
+          <MainNavigation active={mainTab} onSelect={openTab} />
           <div className="top-right">
-            <button type="button" className="apps-entry" aria-current={activeTab === "apps" ? "page" : undefined}
-              onClick={() => openTab("apps")}>
-              <span className="apps-glyph" aria-hidden="true" /> App
-            </button>
-            <div className="toolbar-actions">
-              <button type="button" className="btn-icon" title="Menu rapido · Menu sul controller" aria-label="Menu rapido" onClick={()=>setQuick("menu")}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg></button>
-              <button type="button" className="btn-icon" title="Aggiorna libreria" aria-label="Aggiorna libreria"
-                onClick={() => void runScan()} disabled={scanning}>
-                <RefreshIcon size={16} className={scanning ? "spin" : undefined} />
-              </button>
-              <button type="button" className="btn-icon" title="Aggiungi gioco" aria-label="Aggiungi gioco"
-                onClick={() => setAddGameOpen(true)}>
-                <PlusIcon size={16} />
-              </button>
-              <button type="button" className="btn-icon" title="Impostazioni" aria-label="Impostazioni"
-                aria-current={activeTab === "settings" ? "page" : undefined} onClick={() => openTab("settings")}>
-                <SettingsIcon size={18} />
-              </button>
-            </div>
-            <button type="button" className="avatar-btn" aria-label={`Profilo: ${activeProfile.name}`}
+            <button type="button" className="btn-icon" title="Menu rapido · Menu sul controller" aria-label="Menu rapido" onClick={()=>setQuick("menu")}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg></button>
+            <button type="button" className="avatar-btn" title={activeProfile.name} aria-label={`Profilo: ${activeProfile.name}`}
               onClick={() => setProfileOpen(true)}>
               <span className="avatar" style={{ background: activeProfile.avatarColor }} aria-hidden="true">
                 {activeProfile.avatarLetter}
@@ -1173,18 +1155,10 @@ export default function App() {
             </div>
           </div>
         </div>
-        <nav className="store-nav" aria-label="Launcher">
-          {STORE_TABS.map((tab) => (
-            <button type="button" key={tab.id} className="nav-tab"
-              aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => openTab(tab.id)}>
-              {tab.label}
-            </button>
-          ))}
-        </nav>
       </header>
 
       {/* MAIN AREA */}
-      <main className="main-area">
+      <main key={activeTab} className="main-area">
         {/* LIBRARY TABS */}
         {isLibraryTab && (
           <section className="library-stage">
@@ -1212,24 +1186,39 @@ export default function App() {
             ) : (
               <>
                 {focusedGame && (
-                  <div className="hero-spotlight" key={focusedGame.id}>
-                    <PlatformBadge platform={focusedGame.platform} />
-                    <h1 className="hero-title">{focusedGame.title}</h1>
+                  <div className="hero-spotlight">
+                    <div className="hero-copy" key={focusedGame.id}>
+                      <PlatformBadge platform={focusedGame.platform} />
+                      <h1 className="hero-title" title={focusedGame.title}>{focusedGame.title}</h1>
+                      <div className="info-cards">
+                        <div><small>Ultimo avvio</small><strong>{formatLastPlayed(focusedGame.lastPlayedTs)}</strong></div>
+                        <div><small>Ore di gioco</small><strong>{gameTime(focusedGame)}</strong></div>
+                        <div><small>Dimensione installata</small><strong>{gameSize(focusedGame)}</strong></div>
+                      </div>
+                    </div>
                     <div className="hero-actions">
                       <button className="btn-primary play-btn" onClick={() => launchGame(focusedGame)}>
-                        <PlayIcon size={20} /> Gioca
+                        <PlayIcon size={22} /> Gioca
                       </button>
-                      <button className="btn-secondary round-btn" title="Dettagli" onClick={() => setDetailsGame(focusedGame)}>
-                        <InfoIcon size={20} />
+                      <button className="btn-secondary round-btn" aria-label="Dettagli" title="Dettagli" onClick={() => setDetailsGame(focusedGame)}>
+                        <InfoIcon size={21} />
                       </button>
-                    </div>
-                    <div className="info-cards">
-                      <div><small>Ultimo avvio</small><strong>{formatLastPlayed(focusedGame.lastPlayedTs)}</strong></div>
-                      <div><small>Ore di gioco</small><strong>{gameTime(focusedGame)}</strong></div>
-                      <div><small>Dimensione installata</small><strong>{gameSize(focusedGame)}</strong></div>
                     </div>
                   </div>
                 )}
+                <div className="carousel-header">
+                  <h2>Libreria <span>{visibleGames.length}</span></h2>
+                  <div className="toolbar-actions">
+                    <button className="btn-icon" title="Aggiorna libreria" aria-label="Aggiorna libreria"
+                      onClick={() => void runScan()} disabled={scanning}>
+                      <RefreshIcon size={17} className={scanning ? "spin" : undefined} />
+                    </button>
+                    <button className="btn-icon" title="Aggiungi gioco" aria-label="Aggiungi gioco"
+                      onClick={() => setAddGameOpen(true)}>
+                      <PlusIcon size={19} />
+                    </button>
+                  </div>
+                </div>
                 <div className="carousel-strip" ref={carouselRef}>
                   {visibleGames.map((g, idx) => {
                     const cover = resolveCover(g);
@@ -1239,6 +1228,9 @@ export default function App() {
                         key={g.id}
                         title={g.title}
                         data-game-id={g.id}
+                        tabIndex={idx === focusedIdx ? 0 : -1}
+                        aria-current={idx === focusedIdx ? "true" : undefined}
+                        style={{ animationDelay: `${Math.min(idx, 9) * 38}ms` }}
                         className={`game-card ${idx === focusedIdx ? "focused" : ""}`}
                         onClick={() => {
                           if (idx === focusedIdx) launchGame(g);
@@ -1277,7 +1269,7 @@ export default function App() {
         {/* STORE TAB */}
 
         {activeTab === "apps" && (
-          <AppsPage selected={selectedApp} onSelect={setSelectedApp} paused={anyModalOpen} notify={notify} />
+          <AppsPage launchers={STORE_TABS} onLauncher={openTab} selected={selectedApp} onSelect={setSelectedApp} paused={anyModalOpen} notify={notify} />
         )}
         {storeTab && (
           <LauncherPage back={returnHome} key={storeTab.id+route?.stamp} initial={route?.id===storeTab.id?route.view:"client"} launcher={storeTab.id} name={storeTab.label} games={storeGames}
@@ -1288,7 +1280,7 @@ export default function App() {
         {activeTab === "news" && (
           <section className="scroll-page">
             <div className="page-header">
-              <h1>Notizie Gaming</h1>
+              <h1>Notizie</h1>
               <button className="btn-secondary" onClick={loadNews} disabled={newsLoading}>
                 <RefreshIcon size={16} className={newsLoading ? "spin" : undefined} /> Aggiorna feed
               </button>
@@ -1333,7 +1325,7 @@ export default function App() {
         {activeTab === "settings" && (
           <section className="scroll-page">
             <div className="page-header">
-              <h1>Impostazioni &amp; Sistema</h1>
+              <h1>Impostazioni</h1>
               <button className="btn-secondary" onClick={refreshSystemStatus}>
                 <RefreshIcon size={16} /> Aggiorna stato
               </button>
@@ -1352,6 +1344,8 @@ export default function App() {
                     {ACCENTS.map((c) => (
                       <button
                         key={c}
+                        aria-label={`Colore ${c}`}
+                        aria-pressed={appData.settings.accentColor === c}
                         className={`color-dot ${appData.settings.accentColor === c ? "selected" : ""}`}
                         style={{ background: c, width: 24, height: 24 }}
                         onClick={() =>
@@ -1442,7 +1436,7 @@ export default function App() {
                           : "Chiude tutti i launcher supportati aperti"}
                       </small>
                     </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    <div className="scope-options">
                       <button
                         className={`toggle-btn ${(appData.settings.closeOnlyNexusStarted ?? true) ? "on" : ""}`}
                         onClick={() =>
@@ -1610,103 +1604,115 @@ export default function App() {
         <div className="legend-group">
           <span className="legend-item"><span className="key-cap">L3</span><span className="key-cap">R3</span> Cursore</span>
           <span className="legend-item"><span className="key-cap">← →</span> Naviga</span>
-          <span className="legend-item"><span className="key-cap">A</span> / <span className="key-cap">Invio</span> Avvia</span>
-          <span className="legend-item"><span className="key-cap">X</span> Dettagli</span>
+          <span className="legend-item"><span className="key-cap">A</span> / <span className="key-cap">Invio</span> {isLibraryTab ? "Avvia" : "Seleziona"}</span>
+          {isLibraryTab && <span className="legend-item"><span className="key-cap">X</span> Dettagli</span>}
           <span className="legend-item"><span className="key-cap">LB</span><span className="key-cap">RB</span> / <span className="key-cap">Q</span><span className="key-cap">E</span> Schede</span>
           <span className="legend-item"><span className="key-cap">B</span> / <span className="key-cap">Esc</span> Indietro</span>
         </div>
       </footer>
 
-      {starting&&<Transition title={starting.title} art={resolveHero(starting)||resolveCover(starting)} onCancel={cancelLaunch}/>}
+      {starting && !exitPrompt && (
+        <Transition title={starting.title} art={resolveHero(starting) || resolveCover(starting)} onCancel={cancelLaunch} />
+      )}
       {/* MODALS */}
-      {detailsGame && (
-        <GameDetailsModal
-          game={detailsGame}
-          playtime={gameTime(detailsGame)}
-          installSize={gameSize(detailsGame)}
-          heroSrc={resolveHero(detailsGame)}
-          isHidden={activeProfile.hidden.includes(detailsGame.id)}
-          onClose={() => setDetailsGame(null)}
-          onLaunch={() => {
-            setDetailsGame(null);
-            launchGame(detailsGame);
+      {quick && !exitPrompt && (
+        <QuickMenu stores={STORE_TABS} onClose={() => setQuick(null)} home={returnHome}
+          power={() => { setQuick(null); setPowerOpen(true); }}
+          navigate={(id, view) => {
+            setQuick(null);
+            setRoute({ id, view, stamp: Date.now() });
+            setActiveTab(id);
           }}
-          onToggleHidden={() => toggleHidden(detailsGame)}
-          onOpenFolder={() => {
-            if (detailsGame.installDir && isTauri()) {
-              api.openFolder(detailsGame.installDir).catch((e) => notify(String(e), true));
-            }
-          }}
-          onPickArtwork={() => handlePickArtworkForGame(detailsGame)}
-          onAutoArtwork={() => handleAutoArtworkForGame(detailsGame)}
-          onRemoveCustom={detailsGame.isCustom ? () => handleRemoveCustom(detailsGame) : undefined}
         />
       )}
+      <ModalPresence>
+        {detailsGame && (
+          <GameDetailsModal
+            game={detailsGame}
+            playtime={gameTime(detailsGame)}
+            installSize={gameSize(detailsGame)}
+            heroSrc={resolveHero(detailsGame)}
+            isHidden={activeProfile.hidden.includes(detailsGame.id)}
+            onClose={() => setDetailsGame(null)}
+            onLaunch={() => {
+              setDetailsGame(null);
+              launchGame(detailsGame);
+            }}
+            onToggleHidden={() => toggleHidden(detailsGame)}
+            onOpenFolder={() => {
+              if (detailsGame.installDir && isTauri()) {
+                api.openFolder(detailsGame.installDir).catch((e) => notify(String(e), true));
+              }
+            }}
+            onPickArtwork={() => handlePickArtworkForGame(detailsGame)}
+            onAutoArtwork={() => handleAutoArtworkForGame(detailsGame)}
+            onRemoveCustom={detailsGame.isCustom ? () => handleRemoveCustom(detailsGame) : undefined}
+          />
+        )}
 
-      {activeArticle && (
-        <NewsReaderModal
-          item={activeArticle}
-          onClose={() => setActiveArticle(null)}
-          onOpenExternal={() => api.openUrl(activeArticle.link).catch((e) => notify(String(e), true))}
-        />
-      )}
+        {activeArticle && (
+          <NewsReaderModal
+            item={activeArticle}
+            onClose={() => setActiveArticle(null)}
+            onOpenExternal={() => api.openUrl(activeArticle.link).catch((e) => notify(String(e), true))}
+          />
+        )}
 
-      {quick && <QuickMenu stores={STORE_TABS} onClose={()=>setQuick(null)} power={()=>{setQuick(null);setPowerOpen(true)}} navigate={(id,view)=>{setQuick(null);setRoute({id,view,stamp:Date.now()});setActiveTab(id)}} home={returnHome}/>}
-      {powerOpen && (
-        <PowerModal
-          systemStatus={systemStatus}
-          onClose={() => setPowerOpen(false)}
-          onAction={handlePowerAction}
-        />
-      )}
+        {powerOpen && (
+          <PowerModal
+            onClose={() => setPowerOpen(false)}
+            onAction={handlePowerAction}
+          />
+        )}
 
-      {exitPrompt && (
-        <ExitConfirmModal
-          activeGame={exitPrompt.activeGame}
-          activeDownloads={exitPrompt.activeDownloads}
-          warnings={exitPrompt.warnings}
-          busy={exitBusy}
-          onChoice={handleExitChoice}
-        />
-      )}
+        {addGameOpen && (
+          <AddGameModal
+            onClose={() => setAddGameOpen(false)}
+            onPickExe={() => (isTauri() ? api.pickExecutableFile() : Promise.resolve(null))}
+            onPickImage={() => (isTauri() ? api.pickImageFile() : Promise.resolve(null))}
+            onSave={handleAddCustomGame}
+          />
+        )}
 
-      {addGameOpen && (
-        <AddGameModal
-          onClose={() => setAddGameOpen(false)}
-          onPickExe={() => (isTauri() ? api.pickExecutableFile() : Promise.resolve(null))}
-          onPickImage={() => (isTauri() ? api.pickImageFile() : Promise.resolve(null))}
-          onSave={handleAddCustomGame}
-        />
-      )}
+        {profileOpen && (
+          <ProfileModal
+            profiles={appData.profiles}
+            activeId={activeProfile.id}
+            onSelect={async (id) => {
+              await persist({
+                ...appData,
+                settings: { ...appData.settings, activeProfileId: id },
+              });
+            }}
+            onCreate={async (name, color) => {
+              const p = {
+                id: `p-${Date.now()}`,
+                name,
+                avatarColor: color,
+                avatarLetter: name.charAt(0).toUpperCase(),
+                hidden: [],
+                playStats: {},
+              };
+              await persist({
+                ...appData,
+                profiles: [...appData.profiles, p],
+                settings: { ...appData.settings, activeProfileId: p.id },
+              });
+            }}
+            onClose={() => setProfileOpen(false)}
+          />
+        )}
 
-      {profileOpen && (
-        <ProfileModal
-          profiles={appData.profiles}
-          activeId={activeProfile.id}
-          onSelect={async (id) => {
-            await persist({
-              ...appData,
-              settings: { ...appData.settings, activeProfileId: id },
-            });
-          }}
-          onCreate={async (name, color) => {
-            const p = {
-              id: `p-${Date.now()}`,
-              name,
-              avatarColor: color,
-              avatarLetter: name.charAt(0).toUpperCase(),
-              hidden: [],
-              playStats: {},
-            };
-            await persist({
-              ...appData,
-              profiles: [...appData.profiles, p],
-              settings: { ...appData.settings, activeProfileId: p.id },
-            });
-          }}
-          onClose={() => setProfileOpen(false)}
-        />
-      )}
+        {exitPrompt && (
+          <ExitConfirmModal
+            activeGame={exitPrompt.activeGame}
+            activeDownloads={exitPrompt.activeDownloads}
+            warnings={exitPrompt.warnings}
+            busy={exitBusy}
+            onChoice={handleExitChoice}
+          />
+        )}
+      </ModalPresence>
 
       {toast && (
         <div className={`toast ${toast.error ? "error" : ""}`} role={toast.error ? "alert" : "status"}>
